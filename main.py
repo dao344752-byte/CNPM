@@ -42,6 +42,10 @@ def parse_args():
         help="Traffic scenario"
     )
     parser.add_argument("--no-traffic", action="store_true", help="Disable NPC traffic")
+    parser.add_argument(
+        "--background", type=int, default=None,
+        help="Number of map-wide background NPCs (default: per-scenario, 40-60)"
+    )
     parser.add_argument("--no-pygame", action="store_true", help="Run without live display")
 
     return parser.parse_args()
@@ -161,7 +165,7 @@ def setup_traffic(client, world, ego_vehicle, args):
     )
 
     try:
-        result = scenario_manager.setup_scenario(args.scenario)
+        result = scenario_manager.setup_scenario(args.scenario, background_count=args.background)
         vehicles = scenario_manager.get_spawned_vehicles()
 
         print("\n" + "=" * 65)
@@ -180,13 +184,13 @@ def setup_traffic(client, world, ego_vehicle, args):
         raise
 
 
-def initialize_ai(ego_vehicle, carla_map, args):
+def initialize_ai(ego_vehicle, carla_map, args, camera=None):
     print("[AI] Loading YOLO model...")
 
     yolo_model = YOLO(args.yolo_model)
     lane_detector = LaneDetector()
     vehicle_detector = VehicleDetector(yolo_model)
-    ai_driver = AIDriver(ego_vehicle, carla_map, target_speed=args.speed)
+    ai_driver = AIDriver(ego_vehicle, carla_map, target_speed=args.speed, camera=camera, fps=args.fps)
     cockpit = CockpitRenderer(960, 540)
 
     print("[AI] Modules ready | LaneDetector | VehicleDetector | AIDriver")
@@ -278,7 +282,8 @@ def run_simulation(world, latest_frame, lane_detector, vehicle_detector, ai_driv
             continue
 
         lane_data = lane_detector.detect(frame)
-        detections = vehicle_detector.detect(frame)
+        lane_bounds = ai_driver.get_ego_lane_image_bounds(frame.shape)
+        detections = vehicle_detector.detect(frame, lane_bounds=lane_bounds)
         decision = ai_driver.decide_and_control(detections, lane_data, frame_num)
 
         cam_vis = cv2.addWeighted(frame, 1.0, lane_data["overlay"], 0.35, 0)
@@ -373,6 +378,9 @@ def main():
     if args.fps <= 0:
         raise ValueError("--fps must be greater than zero.")
 
+    if args.background is not None and args.background < 0:
+        raise ValueError("--background must be >= 0.")
+
     print("=" * 65)
     print("  AUTONOMOUS DRIVING - VISION-ONLY CARLA")
     print("=" * 65)
@@ -410,7 +418,7 @@ def main():
 
         scenario_manager, traffic_vehicles = setup_traffic(client, world, ego_vehicle, args)
 
-        lane_detector, vehicle_detector, ai_driver, cockpit = initialize_ai(ego_vehicle, carla_map, args)
+        lane_detector, vehicle_detector, ai_driver, cockpit = initialize_ai(ego_vehicle, carla_map, args, camera=camera)
 
         video_writer = initialize_video(args, cockpit)
 

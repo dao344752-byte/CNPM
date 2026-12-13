@@ -1,9 +1,15 @@
+
 """
 vehicle_detector.py
 -------------------
 Detects vehicles, pedestrians and traffic signs from a single BGR frame
-using YOLOv8 (ultralytics).  No simulator data is used.
+using YOLOv8 (ultralytics).
+
+Uses projected ego-lane boundaries to classify objects in the ego lane.
+No simulator actor data is used for object detection.
 """
+
+import math
 
 import cv2
 import numpy as np
@@ -11,142 +17,261 @@ from ultralytics import YOLO
 
 
 class VehicleDetector:
-    """
-    Wraps YOLOv8 with distance estimation and threat classification.
-
-    Distance is estimated via the pinhole camera formula:
-        distance = (real_width * focal_length) / pixel_width
-    """
-
-    # Known approximate real-world widths (metres)
-    REAL_WIDTHS: dict = {
-        'car':        1.8,
-        'truck':      2.5,
-        'bus':        2.5,
+    REAL_WIDTHS = {
+        'car': 1.8,
+        'truck': 2.5,
+        'bus': 2.5,
         'motorcycle': 0.8,
-        'bicycle':    0.6,
-        'person':     0.5,
+        'bicycle': 0.6,
+        'person': 0.5,
+        'traffic light': 0.35,
+        'stop sign': 0.75,
     }
 
-    # Focal length tuned for CARLA's 100° FOV @ 960 px wide
-    FOCAL: int = 500
+    FOV_DEG = 100.0
 
-    # COCO class IDs we care about
-    CLASSES: dict = {
-        0:  'person',
-        1:  'bicycle',
-        2:  'car',
-        3:  'motorcycle',
-        5:  'bus',
-        7:  'truck',
-        9:  'traffic light',
+    CLASSES = {
+        0: 'person',
+        1: 'bicycle',
+        2: 'car',
+        3: 'motorcycle',
+        5: 'bus',
+        7: 'truck',
+        9: 'traffic light',
         11: 'stop sign',
     }
+
+    VEHICLE_CLASSES = {'car', 'truck', 'bus', 'motorcycle', 'bicycle', 'person'}
+
+    LANE_OVERLAP_THRESHOLD = 0.6
+
+    LANE_MARGIN_RATIO = 0.04
 
     def __init__(self, model: YOLO):
         self.model = model
 
-    # ------------------------------------------------------------------
-    # Private helpers
-    # ------------------------------------------------------------------
+    @staticmethod
+    def _in_lane_projected(bounds, x1, x2, y2):
+        """
+        Classify vehicle using projected ego-lane boundaries.
+        Uses bbox bottom center and overlap ratio.
+        """
+
+        if bounds is None:
+            return None
+
+        required_keys = ('v', 'left_u', 'right_u')
+
+        if not all(key in bounds for key in required_keys):
+            return None
+
+        v = np.asarray(bounds['v'], dtype=np.float32)
+        left = np.asarray(bounds['left_u'], dtype=np.float32)
+        right = np.asarray(bounds['right_u'], dtype=np.float32)
+
+        if len(v) < 2 or len(left) != len(v) or len(right) != len(v):
+            return None
+
+        if not (
+            np.all(np.isfinite(v))
+            and np.all(np.isfinite(left))
+            and np.all(np.isfinite(right))
+        ):
+            return None
+
+        order = np.argsort(v)
+        v = v[order]
+        left = left[order]
+        right = right[order]
+
+        if y2 < v[0] or y2 > v[-1]:
+            return None
+
+        left_u = float(np.interp(y2, v, left))
+        right_u = float(np.interp(y2, v, right))
+
+        if right_u <= left_u:
+            return None
+
+        bbox_width = x2 - x1
+
+        if bbox_width <= 0:
+            return False
+
+        lane_width = right_u - left_u
+        margin = lane_width * VehicleDetector.LANE_MARGIN_RATIO
+
+        effective_left = left_u + margin
+        effective_right = right_u - margin
+
+        if effective_right <= effective_left:
+            return False
+
+        bottom_center = (x1 + x2) / 2.0
+
+        overlap_width = max(
+            0.0,
+            min(x2, effective_right) - max(x1, effective_left)
+        )
+
+        overlap_ratio = overlap_width / bbox_width
+
+        center_inside = (
+            effective_left <= bottom_center <= effective_right
+        )
+
+        # Accept a vehicle when its ground-contact center is
+        # inside the ego lane and sufficient bbox overlap exists.
+        return (
+            center_inside
+            and overlap_ratio >= VehicleDetector.LANE_OVERLAP_THRESHOLD
+        )
+
 
     @staticmethod
-    def _in_lane(cx: int, cy: int, w: int, h: int,
-                 dist: float, name: str) -> bool:
-        """
-        Ultra-tight lane-occupancy check.
+    def _estimate_distance(name, bbox_width, focal):
+        real_width = VehicleDetector.REAL_WIDTHS.get(name, 1.8)
+        distance = (real_width * focal) / max(bbox_width, 1)
 
-        Only triggers for objects very close to the image centre-line so
-        that adjacent-lane vehicles do not cause false braking.
-        """
-        if name in ('stop sign', 'traffic light'):
-            return False
-        if cy < h * 0.3:           # sky / far horizon – skip
-            return False
-
-        frame_center   = w // 2
-        off_center_pct = abs(cx - frame_center) / (w // 2)   # 0=centre, 1=edge
-
-        if dist < 8:    return off_center_pct < 0.08
-        if dist < 15:   return off_center_pct < 0.06
-        return              off_center_pct < 0.04
+        return round(distance, 1)
 
     @staticmethod
-    def _threat(name: str, dist: float, in_lane: bool) -> str:
-        if name not in ('car', 'truck', 'bus', 'motorcycle', 'person', 'bicycle'):
+    def _threat(name, dist, in_lane):
+        if name not in VehicleDetector.VEHICLE_CLASSES:
             return 'SAFE'
-        if dist < 8  and in_lane: return 'DANGER'
-        if dist < 18 and in_lane: return 'WARNING'
+
+        if not in_lane:
+            return 'SAFE'
+
+        if dist < 8:
+            return 'DANGER'
+
+        if dist < 18:
+            return 'WARNING'
+
         return 'SAFE'
 
-    # ------------------------------------------------------------------
-    # Public API
-    # ------------------------------------------------------------------
+    def detect(self, frame: np.ndarray, lane_bounds=None) -> list[dict]:
 
-    def detect(self, frame: np.ndarray) -> list[dict]:
-        """
-        Run YOLOv8 on *frame* (BGR, HxWx3).
+        if frame is None or not isinstance(frame, np.ndarray):
+            return []
 
-        Returns a list of detection dicts sorted by ascending distance.
-        Each dict contains:
-          bbox, class, confidence, distance, threat,
-          center, in_lane, side, relative_x, relative_y
-        """
+        if frame.ndim != 3 or frame.shape[2] != 3:
+            raise ValueError("Expected a BGR image with shape (H, W, 3).")
+
         h, w = frame.shape[:2]
+
+        if h <= 0 or w <= 0:
+            return []
+
+        # Horizontal focal length in pixels.
+        focal = (w / 2.0) / math.tan(math.radians(self.FOV_DEG / 2.0))
+
+        # Ultralytics returns box.xyxy coordinates mapped to the original
+        # input image dimensions for its standard prediction API.
         results = self.model(frame, conf=0.40, verbose=False, device='cpu')
 
-        dets = []
-        for r in results:
-            for box in r.boxes:
-                cid  = int(box.cls[0])
+        detections = []
+
+        for result in results:
+            if result.boxes is None:
+                continue
+
+            for box in result.boxes:
+                cid = int(box.cls[0])
+
                 if cid not in self.CLASSES:
                     continue
+
                 name = self.CLASSES[cid]
-                conf = float(box.conf[0])
-                x1, y1, x2, y2 = map(int, box.xyxy[0])
-                bw   = x2 - x1
-                bh   = y2 - y1
-                cx   = (x1 + x2) // 2
-                cy   = (y1 + y2) // 2
+                confidence = float(box.conf[0])
 
-                if bw < 12 or bh < 12:  continue   # noise
-                if bw > w * 0.7:        continue   # own bonnet / artefact
+                # Original-frame pixel coordinates.
+                x1, y1, x2, y2 = box.xyxy[0].cpu().numpy().tolist()
 
-                dist    = round((self.REAL_WIDTHS.get(name, 1.8) * self.FOCAL)
-                                / max(bw, 1), 1)
-                in_lane = self._in_lane(cx, cy, w, h, dist, name)
-                threat  = self._threat(name, dist, in_lane)
+                x1 = float(np.clip(x1, 0, w - 1))
+                x2 = float(np.clip(x2, 0, w - 1))
+                y1 = float(np.clip(y1, 0, h - 1))
+                y2 = float(np.clip(y2, 0, h - 1))
 
-                dets.append({
-                    'bbox':       (x1, y1, x2, y2),
-                    'class':      name,
-                    'confidence': conf,
-                    'distance':   dist,
-                    'threat':     threat,
-                    'center':     (cx, cy),
-                    'in_lane':    in_lane,
-                    'side':       'left' if cx < w // 2 else 'right',
-                    'relative_x': (cx - w // 2) / (w // 2),
+                bbox_width = x2 - x1
+                bbox_height = y2 - y1
+
+                if bbox_width < 12 or bbox_height < 12:
+                    continue
+
+                # Filter extremely wide detections.
+                if bbox_width > w * 0.7:
+                    continue
+
+                cx = (x1 + x2) / 2.0
+                cy = (y1 + y2) / 2.0
+
+                distance = self._estimate_distance(name, bbox_width, focal)
+
+                # Lane classification.
+                in_lane = False
+                lane_check = 'unavailable'
+
+                if name in self.VEHICLE_CLASSES:
+                    projected_result = self._in_lane_projected(lane_bounds, x1, x2, y2)
+
+                    if projected_result is not None:
+                        in_lane = projected_result
+                        lane_check = 'projected'
+
+                # Threat classification.
+                threat = self._threat(name, distance, in_lane)
+
+                detections.append({
+                    'bbox': (int(round(x1)), int(round(y1)), int(round(x2)), int(round(y2))),
+                    'class': name,
+                    'confidence': confidence,
+                    'distance': distance,
+                    'threat': threat,
+                    'center': (int(round(cx)), int(round(cy))),
+                    'in_lane': in_lane,
+                    'lane_check': lane_check,
+                    'side': 'left' if cx < w / 2.0 else 'right',
+                    'relative_x': (cx - w / 2.0) / (w / 2.0),
                     'relative_y': 1.0 - (cy / h),
                 })
 
-        dets.sort(key=lambda d: d['distance'])
-        return dets
+        detections.sort(key=lambda d: d['distance'])
+        return detections
+
 
     def draw(self, frame: np.ndarray, dets: list[dict]) -> np.ndarray:
-        """Annotate *frame* with bounding boxes, labels and distance."""
         vis = frame.copy()
-        for d in dets:
-            x1, y1, x2, y2 = d['bbox']
-            colour = (
-                (0, 0, 255)   if d['threat'] == 'DANGER'  else
-                (0, 165, 255) if d['threat'] == 'WARNING' else
-                (0, 255, 0)
+
+        for detection in dets:
+            x1, y1, x2, y2 = detection['bbox']
+
+            threat = detection['threat']
+            in_lane = detection['in_lane']
+
+            if threat == 'DANGER':
+                color = (0, 0, 255)
+            elif threat == 'WARNING':
+                color = (0, 165, 255)
+            elif in_lane:
+                color = (255, 200, 0)
+            else:
+                color = (0, 255, 0)
+
+            cv2.rectangle(vis, (x1, y1), (x2, y2), color, 2)
+
+            lane_label = 'SAME LANE' if in_lane else 'OTHER LANE'
+            label = (
+                f"{detection['class']} "
+                f"{detection['distance']:.1f}m "
+                f"{lane_label}"
             )
-            cv2.rectangle(vis, (x1, y1), (x2, y2), colour, 2)
-            label  = f"{d['class']} {d['distance']}m"
-            (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.45, 1)
-            cv2.rectangle(vis, (x1, y1 - th - 6), (x1 + tw + 4, y1), colour, -1)
-            cv2.putText(vis, label, (x1 + 2, y1 - 3),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.45, (255, 255, 255), 1)
+
+            (text_width, text_height), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.45, 1)
+            label_y = max(y1, text_height + 6)
+            cv2.rectangle(vis, (x1, label_y - text_height - 6), (x1 + text_width + 4, label_y), color, -1)
+            cv2.putText(vis, label, (x1 + 2, label_y - 3), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (255, 255, 255), 1)
         return vis
+ 
+ 

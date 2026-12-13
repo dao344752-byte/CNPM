@@ -68,6 +68,12 @@ class CockpitRenderer:
     # Private drawing helpers
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _ascii(text) -> str:
+        """cv2.putText chỉ vẽ được ASCII: đổi dấu gạch Unicode, bỏ ký tự còn lại."""
+        text = str(text).replace('—', '-').replace('–', '-')
+        return text.encode('ascii', 'ignore').decode('ascii')
+
     def _draw_camera_overlay(self, canvas, decision, dets):
         """Top status bar drawn directly on the camera portion."""
         cv2.rectangle(canvas, (0, 0), (self.fw, 36), (15, 15, 15), -1)
@@ -82,6 +88,11 @@ class CockpitRenderer:
         np_ = sum(1 for d in dets if d['class'] == 'person')
         cv2.putText(canvas, f"Vehicles: {nv}  Persons: {np_}",
                     (self.fw - 220, 14), cv2.FONT_HERSHEY_SIMPLEX, 0.35, (0, 255, 255), 1)
+
+        rear_alert = decision.get('rear_alert') or []
+        if rear_alert:
+            cv2.putText(canvas, self._ascii("REAR: " + rear_alert[0]),
+                        (self.fw - 300, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.35, (0, 140, 255), 1)
 
         # Flashing red border + warning banner for CRITICAL urgency
         if decision['urgency'] == 'CRITICAL':
@@ -141,12 +152,13 @@ class CockpitRenderer:
         }
         bc = urgency_colours.get(dec['urgency'], (80, 80, 80))
         cv2.rectangle(canvas, (x + 8, y + 22), (x + w - 8, y + 50), bc, -1)
-        (tw, _), _ = cv2.getTextSize(dec['action'], cv2.FONT_HERSHEY_SIMPLEX, 0.6, 2)
-        cv2.putText(canvas, dec['action'],
+        action = self._ascii(dec['action'])
+        (tw, _), _ = cv2.getTextSize(action, cv2.FONT_HERSHEY_SIMPLEX, 0.6, 2)
+        cv2.putText(canvas, action,
                     (x + (w - tw) // 2, y + 43),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)
 
-        reason = dec['reason']
+        reason = self._ascii(dec['reason'])
         for i, start in enumerate(range(0, len(reason), 35)):
             cv2.putText(canvas, reason[start:start + 35],
                         (x + 10, y + 68 + i * 15),

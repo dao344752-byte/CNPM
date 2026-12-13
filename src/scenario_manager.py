@@ -41,11 +41,11 @@ class ScenarioManager:
     }
 
     BACKGROUND_VEHICLE_COUNTS = {
-        "slow_vehicle_ahead": 100,
-        "safe_overtake": 110,
-        "rear_vehicle_blocking": 120,
-        "both_lanes_blocked": 130,
-        "mixed": 150,
+        "slow_vehicle_ahead": 40,
+        "safe_overtake": 40,
+        "rear_vehicle_blocking": 50,
+        "both_lanes_blocked": 50,
+        "mixed": 60,
     }
 
     EGO_SPAWN_CLEARANCE = 12.0
@@ -400,7 +400,7 @@ class ScenarioManager:
         if count:
             print(f"[ScenarioManager] Removed {count} NPC vehicles.")
 
-    def setup_scenario(self, scenario_name="slow_vehicle_ahead"):
+    def setup_scenario(self, scenario_name="slow_vehicle_ahead", background_count=None):
         if scenario_name not in self.SCENARIOS:
             available = ", ".join(self.SCENARIOS.keys())
             raise ValueError(f"Unknown scenario '{scenario_name}'. Available scenarios: {available}")
@@ -442,7 +442,10 @@ class ScenarioManager:
             else:
                 scenario_spawned += 1
 
-        background_requested = self.BACKGROUND_VEHICLE_COUNTS.get(scenario_name, 30)
+        if background_count is None:
+            background_requested = self.BACKGROUND_VEHICLE_COUNTS.get(scenario_name, 30)
+        else:
+            background_requested = max(0, int(background_count))
         background_spawned, background_failed = self._spawn_map_traffic(background_requested)
 
         result = {

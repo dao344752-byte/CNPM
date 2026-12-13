@@ -49,6 +49,7 @@ class LaneChangeController:
 
         self.last_steer = 0.0
         self.last_lateral_error = 0.0
+        self.reference_alpha = []
 
     @staticmethod
     def _distance_2d(a, b):
@@ -250,6 +251,7 @@ class LaneChangeController:
         self.source_path = source_path
         self.target_path = target_path
         self.reference_path = []
+        self.reference_alpha = []
 
         for i, source_wp in enumerate(source_path):
             source_loc = source_wp.transform.location
@@ -264,6 +266,7 @@ class LaneChangeController:
             )
 
             alpha = 3.0 * t ** 2 - 2.0 * t ** 3
+            self.reference_alpha.append(alpha)
 
             self.reference_path.append(
                 carla.Location(
@@ -547,10 +550,12 @@ class LaneChangeController:
         return self.completion_count >= 3
 
     def run_step(self):
-        if not self.active or self.state != "LANE_CHANGE":
+        if not self.active or self.state not in ("LANE_CHANGE", "ABORTING"):
             return None
 
-        self.step_count += 1
+        velocity = self.vehicle.get_velocity()
+        if math.hypot(velocity.x, velocity.y) > 0.5:   # không tính thời gian đứng chờ đèn
+            self.step_count += 1
 
         self._find_nearest_reference_index()
 
@@ -559,14 +564,16 @@ class LaneChangeController:
         self.last_steer = steer
 
         completed = self._is_completed()
+        aborting = self.state == "ABORTING"
 
         if completed:
             self.active = False
-            self.state = "LANE_FOLLOW"
+            self.state = "NORMAL" if aborting else "LANE_FOLLOW"
 
             return {
                 "steer": steer,
-                "completed": True,
+                "completed": not aborting,
+                "aborted": aborting,
                 "failed": False,
                 "state": self.state
             }
@@ -575,11 +582,12 @@ class LaneChangeController:
             self.active = False
 
             if self._is_on_target_lane():
-                self.state = "LANE_FOLLOW"
+                self.state = "NORMAL" if aborting else "LANE_FOLLOW"
 
                 return {
                     "steer": steer,
-                    "completed": True,
+                    "completed": not aborting,
+                    "aborted": aborting,
                     "failed": False,
                     "state": self.state
                 }
@@ -650,12 +658,47 @@ class LaneChangeController:
 
     def _clear_trajectory(self):
         self.reference_path = []
+        self.reference_alpha = []
         self.target_path = []
         self.source_path = []
 
         self.progress_index = 0
         self.completion_count = 0
         self.step_count = 0
+
+    def get_lateral_progress(self):
+        """Tiến độ ngang của lần chuyển làn: 0.0 = làn cũ, 1.0 = làn mới."""
+        if not self.reference_alpha:
+            return 0.0
+        index = min(max(self.progress_index, 0), len(self.reference_alpha) - 1)
+        return float(self.reference_alpha[index])
+
+    def abort(self):
+        """Hủy chuyển làn: dựng quỹ đạo bám theo tâm làn cũ và lái về đó."""
+        if not self.active or self.state != "LANE_CHANGE" or not self.source_path:
+            return False
+
+        index = min(max(self.progress_index, 0), len(self.source_path) - 1)
+        return_wp = self.source_path[index]
+        path = self._build_lane_path(return_wp, len(self.source_path))
+
+        if len(path) < 3:
+            return False
+
+        self.source_path = path
+        self.target_path = path
+        self.reference_path = [wp.transform.location for wp in path]
+        self.reference_alpha = [0.0] * len(path)
+
+        self.target_lane_id = return_wp.lane_id
+        self.target_road_id = return_wp.road_id
+        self.target_waypoint = return_wp
+
+        self.progress_index = 0
+        self.completion_count = 0
+        self.step_count = 0
+        self.state = "ABORTING"
+        return True
 
     def cancel(self):
         self.active = False
