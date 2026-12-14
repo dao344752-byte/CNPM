@@ -1,5 +1,5 @@
 
-name: CARLA Python CI
+name: CARLA Python CI/CD
 
 on:
   push:
@@ -14,6 +14,10 @@ permissions:
   contents: read
 
 jobs:
+  # ==========================================
+  # JOB 1: CONTINUOUS INTEGRATION (CI)
+  # ==========================================
+
   syntax-check:
     name: Python Syntax and Unit Tests
     runs-on: ubuntu-latest
@@ -47,3 +51,37 @@ jobs:
 
       - name: CI Success
         run: echo "Python syntax and unit tests passed!"
+
+  # ==========================================
+  # JOB 2: CONTINUOUS DELIVERY (CD)
+  # ==========================================
+
+  package:
+    name: Package CARLA Application
+    runs-on: ubuntu-latest
+
+    # Run only after CI passes
+    needs: syntax-check
+
+    # Package only when code is pushed to main
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Create distribution package
+        run: |
+          mkdir -p dist
+          git archive --format=zip --output=dist/carla-project.zip HEAD
+
+      - name: Upload application artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: carla-build-${{ github.sha }}
+          path: dist/carla-project.zip
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: CD Success
+        run: echo "CARLA application package created successfully!"
