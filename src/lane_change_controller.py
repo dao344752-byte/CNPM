@@ -1,7 +1,5 @@
-
 import math
 import carla
-
 
 class LaneChangeController:
 
@@ -9,14 +7,14 @@ class LaneChangeController:
         self,
         vehicle,
         carla_map,
-        transition_distance=12.0,
-        lookahead_distance=5.0,
+        transition_distance=8.0,
+        lookahead_distance=3.5,
         waypoint_spacing=2.0,
         wheelbase=2.8,
         max_steering_angle=0.60,
         max_steer=0.65,
         completion_tolerance=1.0,
-        max_steps=400
+        max_steps=250
     ):
         self.vehicle = vehicle
         self.map = carla_map
@@ -338,7 +336,7 @@ class LaneChangeController:
         start_index = max(0, self.progress_index - 1)
         end_index = min(
             len(self.reference_path),
-            self.progress_index + 9
+            self.progress_index + 15
         )
 
         best_index = start_index
@@ -404,6 +402,7 @@ class LaneChangeController:
         local_y = -dx * forward.y + dy * forward.x
 
         lookahead = math.hypot(local_x, local_y)
+        lookahead = max(2.5, lookahead)
 
         if lookahead < 0.05:
             return 0.0
@@ -547,7 +546,7 @@ class LaneChangeController:
 
         self.completion_count += 1
 
-        return self.completion_count >= 3
+        return self.completion_count >= 2
 
     def run_step(self):
         if not self.active or self.state not in ("LANE_CHANGE", "ABORTING"):
@@ -667,14 +666,14 @@ class LaneChangeController:
         self.step_count = 0
 
     def get_lateral_progress(self):
-        """Tiến độ ngang của lần chuyển làn: 0.0 = làn cũ, 1.0 = làn mới."""
+        # Tiến độ ngang của lần chuyển làn: 0.0 = làn cũ, 1.0 = làn mới.
         if not self.reference_alpha:
             return 0.0
         index = min(max(self.progress_index, 0), len(self.reference_alpha) - 1)
         return float(self.reference_alpha[index])
 
     def abort(self):
-        """Hủy chuyển làn: dựng quỹ đạo bám theo tâm làn cũ và lái về đó."""
+        #Hủy chuyển làn: dựng quỹ đạo bám theo tâm làn cũ và lái về đó.
         if not self.active or self.state != "LANE_CHANGE" or not self.source_path:
             return False
 

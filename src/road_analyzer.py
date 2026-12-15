@@ -1,7 +1,6 @@
 import carla
 import math
 
-
 class RoadAnalyzer:
     def __init__(self, carla_map, sample_resolution=2.0):
         self.map = carla_map

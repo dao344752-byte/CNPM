@@ -35,21 +35,13 @@ def parse_args():
     parser.add_argument("--speed", default=35.0, type=float, help="Ego target cruise speed in km/h")
     parser.add_argument("--output", default="outputs/autonomous_driving_carla.mp4")
     parser.add_argument("--yolo-model", default="yolov8n.pt")
-    parser.add_argument(
-        "--scenario",
-        default="slow_vehicle_ahead",
-        choices=["slow_vehicle_ahead", "safe_overtake", "rear_vehicle_blocking", "both_lanes_blocked", "mixed"],
-        help="Traffic scenario"
-    )
+    parser.add_argument("--scenario", default="slow_vehicle_ahead",
+                        choices=["slow_vehicle_ahead", "safe_overtake", "rear_vehicle_blocking", "both_lanes_blocked", "mixed"],
+                        help="Traffic scenario")
     parser.add_argument("--no-traffic", action="store_true", help="Disable NPC traffic")
-    parser.add_argument(
-        "--background", type=int, default=None,
-        help="Number of map-wide background NPCs (default: per-scenario, 40-60)"
-    )
+    parser.add_argument("--background", type=int, default=None, help="Number of map-wide background NPCs (default: per-scenario, 40-60)")
     parser.add_argument("--no-pygame", action="store_true", help="Run without live display")
-
     return parser.parse_args()
-
 
 def connect_to_carla(host: str, port: int, timeout: float = 30.0):
     client = carla.Client(host, port)
@@ -57,7 +49,7 @@ def connect_to_carla(host: str, port: int, timeout: float = 30.0):
     world = client.get_world()
     return client, world
 
-
+"""
 def configure_world(world, fps):
     if fps <= 0:
         raise ValueError("FPS must be greater than zero.")
@@ -76,7 +68,32 @@ def configure_world(world, fps):
     ))
 
     print(f"[CARLA] Synchronous mode enabled | FPS={fps} | Delta={1.0 / fps:.3f}s")
+"""
 
+def configure_world(client, world, fps):
+    if fps <= 0:
+        raise ValueError("FPS must be greater than zero.") # kiểm tra FPS đầu vào 
+
+    settings = world.get_settings() # Lấy các thông số cấu hình hiện tại của CARLA World. Ví dụ: chế độ đồng bộ, thời gian giữa các frame và chế độ hiển thị.
+    settings.synchronous_mode = True # bật chế độ đòng bộ cho carla
+    settings.fixed_delta_seconds = 1.0 / fps  # Đây là thông số xác định khoảng thời gian mô phỏng giữa hai frame liên tiếp
+    settings.no_rendering_mode = False # tắt render giảm tải xử lí đồ họa 
+
+    world.apply_settings(settings) # Sau khi thay đổi các thông số, cần gọi lệnh này để áp dụng chúng vào CARLA World.
+
+    # Configure Traffic Manager
+    traffic_manager = client.get_trafficmanager(8000) # Lấy đối tượng Traffic Manager thông qua CARLA Client. 8000 là cổng (Port) được sử dụng để giao tiếp với Traffic Manager.
+    traffic_manager.set_synchronous_mode(True) # Thiết lập Traffic Manager hoạt động đồng bộ với World
+
+    # Deterministic behavior
+    traffic_manager.set_random_device_seed(42) # Thiết lập Random Seed để tăng khả năng tái lập kết quả mô phỏng
+
+    world.set_weather(carla.WeatherParameters(cloudiness=10.0, precipitation=0.0, sun_altitude_angle=60.0, fog_density=0.0, wetness=0.0)) #thiết lập điều kiện thời tiết trong môi trường mô phỏng
+
+    print(f"[CARLA] Synchronous mode enabled | "
+          f"FPS={fps} | Delta={1.0 / fps:.3f}s")
+    print("[TRAFFIC MANAGER] Synchronous mode enabled | Port=8000")
+    return traffic_manager
 
 def spawn_ego_vehicle(world, blueprint_library):
     blueprint = None
@@ -150,7 +167,7 @@ def wait_for_camera_frame(latest_frame, target_frame, timeout=2.0):
 
     return latest_frame["image"]
 
-
+"""
 def setup_traffic(client, world, ego_vehicle, args):
     if args.no_traffic:
         print("[TRAFFIC] NPC traffic disabled.")
@@ -182,7 +199,43 @@ def setup_traffic(client, world, ego_vehicle, args):
     except Exception:
         scenario_manager.cleanup()
         raise
+"""
 
+def setup_traffic(client, world, ego_vehicle, args):
+    if args.no_traffic:
+        print("[TRAFFIC] NPC traffic disabled.")
+        return None, []
+    scenario_manager = ScenarioManager( client=client, world=world, ego_vehicle=ego_vehicle, traffic_manager_port=8000, seed=42,)
+    try:
+        result = scenario_manager.setup_scenario(args.scenario, background_count=args.background)
+        vehicles = scenario_manager.get_spawned_vehicles()
+        """
+        print("\n" + "=" * 65)
+        print("[TRAFFIC] SCENARIO READY")
+        print(f"[TRAFFIC] Scenario: {result['scenario']}")
+        print(f"[TRAFFIC] Scenario NPCs: {result['scenario_spawned']}")
+        print(f"[TRAFFIC] Background NPCs: {result['background_spawned']}")
+        print(f"[TRAFFIC] Total NPCs: {result['spawned']}")
+        print(f"[TRAFFIC] Failed spawns: {result['failed']}")
+        
+        # Check NPC states
+        print("\n[TRAFFIC] NPC INITIALIZATION CHECK")
+        """
+        
+        for i, vehicle in enumerate(vehicles[:10]):
+            if not vehicle.is_alive:
+                continue
+            velocity = vehicle.get_velocity()
+            speed = 3.6 * (velocity.x ** 2 + velocity.y ** 2 + velocity.z ** 2) ** 0.5
+            """
+            print(f"NPC {i:02d} | "
+                  f"{vehicle.type_id} | "
+                  f"Speed={speed:.2f} km/h")
+            """
+        return scenario_manager, vehicles
+    except Exception:
+        scenario_manager.cleanup()
+        raise
 
 def initialize_ai(ego_vehicle, carla_map, args, camera=None):
     print("[AI] Loading YOLO model...")
@@ -192,11 +245,8 @@ def initialize_ai(ego_vehicle, carla_map, args, camera=None):
     vehicle_detector = VehicleDetector(yolo_model)
     ai_driver = AIDriver(ego_vehicle, carla_map, target_speed=args.speed, camera=camera, fps=args.fps)
     cockpit = CockpitRenderer(960, 540)
-
     print("[AI] Modules ready | LaneDetector | VehicleDetector | AIDriver")
-
     return lane_detector, vehicle_detector, ai_driver, cockpit
-
 
 def initialize_video(args, cockpit):
     output_directory = os.path.dirname(os.path.abspath(args.output))
@@ -214,48 +264,36 @@ def initialize_video(args, cockpit):
 def initialize_pygame(args):
     if args.no_pygame:
         return None, None, None
-
     try:
         import pygame
-
         pygame.init()
         screen = pygame.display.set_mode((1280, 540))
         pygame.display.set_caption("Autonomous Driving - CARLA")
         clock = pygame.time.Clock()
-
         return pygame, screen, clock
-
     except Exception as error:
         print(f"[WARNING] Pygame unavailable: {error}")
         return None, None, None
 
-
 def process_pygame_events(pygame, screen):
     if pygame is None or screen is None:
         return True
-
     for event in pygame.event.get():
         if event.type == pygame.QUIT:
             return False
-
         if event.type == pygame.KEYDOWN and event.key in (pygame.K_ESCAPE, pygame.K_q):
             return False
-
     return True
-
 
 def render_pygame(pygame, screen, clock, cockpit_frame, fps):
     if pygame is None or screen is None:
         return
-
     rgb = cv2.cvtColor(cockpit_frame, cv2.COLOR_BGR2RGB)
     rgb = cv2.resize(rgb, (1280, 540))
     surface = pygame.surfarray.make_surface(rgb.swapaxes(0, 1))
-
     screen.blit(surface, (0, 0))
     pygame.display.flip()
     clock.tick(fps)
-
 
 def run_simulation(world, latest_frame, lane_detector, vehicle_detector, ai_driver, cockpit, video_writer, pygame, screen, clock, args):
     running = True
@@ -299,28 +337,22 @@ def run_simulation(world, latest_frame, lane_detector, vehicle_detector, ai_driv
         if frame_num % 100 == 0:
             elapsed = max(time.time() - start_time, 0.001)
             actual_fps = processed_frames / elapsed
-
-            print(
-                f"[{frame_num:4d}/{args.frames}] "
-                f"{actual_fps:.1f} FPS | "
-                f"{decision['speed']:.1f} km/h | "
-                f"{decision['action']}"
-            )
-
+            """
+            print(f"[{frame_num:4d}/{args.frames}] "
+                  f"{actual_fps:.1f} FPS | "
+                  f"{decision['speed']:.1f} km/h | "
+                  f"{decision['action']}")
+            """
     elapsed = time.time() - start_time
-
     return processed_frames, elapsed
-
 
 def cleanup(world, camera=None, ego_vehicle=None, scenario_manager=None, video_writer=None, pygame=None):
     print("\n[CLEANUP] Releasing resources...")
-
     if camera is not None:
         try:
             camera.stop()
         except Exception:
             pass
-
         try:
             if camera.is_alive:
                 camera.destroy()
@@ -365,25 +397,18 @@ def cleanup(world, camera=None, ego_vehicle=None, scenario_manager=None, video_w
             world.apply_settings(settings)
         except Exception as error:
             print(f"[CLEANUP] World settings: {error}")
-
     print("[CLEANUP] Finished.")
 
 
 def main():
     args = parse_args()
-
     if args.frames <= 0:
         raise ValueError("--frames must be greater than zero.")
-
     if args.fps <= 0:
         raise ValueError("--fps must be greater than zero.")
-
     if args.background is not None and args.background < 0:
         raise ValueError("--background must be >= 0.")
-
-    print("=" * 65)
     print("  AUTONOMOUS DRIVING - VISION-ONLY CARLA")
-    print("=" * 65)
 
     client = None
     world = None
@@ -398,7 +423,7 @@ def main():
 
     try:
         client, world = connect_to_carla(args.host, args.port)
-        configure_world(world, args.fps)
+        configure_world(client, world, args.fps)
 
         carla_map = world.get_map()
         blueprint_library = world.get_blueprint_library()
@@ -455,10 +480,7 @@ def main():
             pygame=pygame,
         )
 
-    print("\n" + "=" * 65)
     print("  SIMULATION FINISHED")
-    print("=" * 65)
-
     print(f"Processed frames: {processed_frames}")
     print(f"Elapsed time: {elapsed:.2f}s")
 
@@ -466,9 +488,6 @@ def main():
         file_size = os.path.getsize(args.output) / 1_048_576
         print(f"Output video: {args.output}")
         print(f"Video size: {file_size:.2f} MB")
-
-    print("=" * 65)
-
 
 if __name__ == "__main__":
     main()

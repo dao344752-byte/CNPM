@@ -308,7 +308,7 @@ class AIDriver:
             detection['geometry_reason'] = 'invalid_lane_boundaries'
             return None
 
-        margin = max(2.0, (right_u - left_u) * 0.04)
+        margin = max(2.0, (right_u - left_u) * 0.02)
 
         result = left_u + margin <= center_u <= right_u - margin
 
@@ -529,7 +529,8 @@ class AIDriver:
             if not candidates:
                 return None
 
-            forward = self.vehicle.get_transform().get_forward_vector()
+            # forward = self.vehicle.get_transform().get_forward_vector()
+            forward = waypoint.transform.get_forward_vector()
             best_waypoint = None
             best_score = -float('inf')
 
@@ -854,7 +855,7 @@ class AIDriver:
                 """
 
         return result
-
+    """"
     def _get_current_lane_traffic(self, road_info, ego_path=None):
         if not isinstance(road_info, dict):
             return self._empty_traffic()
@@ -862,7 +863,7 @@ class AIDriver:
         current_wp = road_info.get('current_waypoint') or self._get_current_waypoint()
         traffic = self._get_lane_traffic(current_wp)
         traffic['front_source'] = 'lane' if traffic['front_distance'] is not None else None
-        
+
         # Lớp bổ sung: theo lộ trình bản đồ (xuyên giao lộ) và theo quỹ đạo thật của xe (không cần bản đồ)
         for source, front in (
             ('path', self._get_path_front_traffic(ego_path or [])),
@@ -875,23 +876,23 @@ class AIDriver:
                 traffic['front_source'] = source
                 traffic['observed'] = True
         return traffic
-        """
-        path_front = self._get_path_front_traffic(ego_path or [])
-        corridor_front = self._get_corridor_front_traffic()
+    """
 
-        if self.in_junction_zone:
-            # Trong giao lộ: ưu tiên quỹ đạo thực tế
-            candidates = [('corridor', corridor_front), ('path', path_front)]
-        else:
-            candidates = [('path', path_front), ('corridor', corridor_front)]
+    def _get_current_lane_traffic(self, road_info, ego_path=None):
+        if not isinstance(road_info, dict):
+            return self._empty_traffic()
 
-        for source, front in candidates:
-            if front is not None and (traffic['front_distance'] is None or front['front_distance'] < traffic['front_distance']):
-                traffic.update(front)
-                traffic['front_source'] = source
-                traffic['observed'] = True
+        current_wp = road_info.get('current_waypoint') or self._get_current_waypoint()
+
+        # Luôn kiểm tra xe thuộc làn hiện tại
+        traffic = self._get_lane_traffic(current_wp)
+        traffic['front_source'] = ('lane' if traffic['front_distance'] is not None else None)
+
+        # Chỉ kiểm tra thêm quỹ đạo khi thực sự cần thiết
+        if self.lane_change_controller.active:
+            return traffic
+
         return traffic
-        """
 
     def _get_path_front_traffic(self, path):
         """Xe gần nhất phía trước nằm trên lộ trình của ego (kể cả trong / sau giao lộ)."""
@@ -1068,23 +1069,17 @@ class AIDriver:
         return result
 
     def _get_target_lane_threat(self):
-        """Trả về 'FRONT', 'REAR' hoặc None cho làn đích."""
+        """Kiểm tra nguy cơ va chạm phía trước và phía sau làn đích."""
         traffic = self._get_target_lane_traffic()
-
-        if not traffic.get('observed', False):
-            return None
-
+        if not traffic.get('observed', False): return 'UNKNOWN'
         front_distance = traffic.get('front_distance')
+        rear_distance = traffic.get('rear_distance')
         front_ttc = traffic.get('front_ttc')
         rear_ttc = traffic.get('rear_ttc')
-
-        if front_distance is not None and front_distance < self.lane_change_target_front_gap:
-            return 'FRONT'
-        if front_ttc is not None and front_ttc < self.lane_change_target_ttc:
-            return 'FRONT'
-        if rear_ttc is not None and rear_ttc < self.lane_change_target_ttc:
-            return 'REAR'
-
+        if front_distance is not None and front_distance < self.lane_change_target_front_gap: return 'FRONT'
+        if front_ttc is not None and front_ttc < self.lane_change_target_ttc: return 'FRONT'
+        if rear_distance is not None and rear_distance < self.lane_change_target_rear_gap: return 'REAR'
+        if rear_ttc is not None and rear_ttc < self.lane_change_target_ttc: return 'REAR'
         return None
 
     def _handle_target_lane_threat(self, threat):
@@ -1177,7 +1172,6 @@ class AIDriver:
             self._target_lane_traffic_cache = None
             self._target_lane_traffic_cache_frame = None
 
-    """
     def _start_overtaking(self, decision, adjacent_traffic):
         controller = self.lane_change_controller
 
@@ -1214,70 +1208,7 @@ class AIDriver:
         self._target_lane_traffic_cache_frame = None
 
         return True
-    """
-    """
-    def _start_overtaking(self, decision, adjacent_traffic):
-        controller = self.lane_change_controller
 
-        if controller.active:
-            print("[BLOCK] Controller active")
-            return False
-
-        if self.lane_change_cooldown_timer > 0:
-            print(
-                f"[BLOCK] Cooldown: "
-                f"{self.lane_change_cooldown_timer / self.fps:.1f}s"
-            )
-            return False
-
-        if self.speed < self.lane_change_min_speed:
-            print("[BLOCK] Speed too low")
-            return False
-
-        if not isinstance(decision, dict) or not decision.get('should_overtake', False):
-            print(
-                f"[BLOCK] Planner rejected: "
-                f"{decision.get('reason') if isinstance(decision, dict) else decision}"
-            )
-            return False
-
-        direction = decision.get('direction')
-        target_lane = decision.get('target_lane')
-
-        if direction not in ('left', 'right') or target_lane is None:
-            print("[BLOCK] Invalid target lane")
-            return False
-
-        traffic = adjacent_traffic.get(direction, {})
-
-        if not self._is_adjacent_lane_safe(direction, adjacent_traffic):
-            print(
-                f"[BLOCK] Unsafe {direction.upper()} lane | "
-                f"Front={traffic.get('front_distance')} | "
-                f"Rear={traffic.get('rear_distance')} | "
-                f"Front TTC={traffic.get('front_ttc')} | "
-                f"Rear TTC={traffic.get('rear_ttc')}"
-            )
-            return False
-
-        try:
-            started = controller.start(target_lane)
-        except (RuntimeError, AttributeError, TypeError):
-            started = False
-
-        if not started:
-            print("[BLOCK] Controller.start() failed")
-            return False
-
-        self.overtaking_direction = direction
-        self.last_overtaking_reason = decision.get('reason', 'SAFE_TO_OVERTAKE')
-        self._target_lane_traffic_cache = None
-        self._target_lane_traffic_cache_frame = None
-
-        print(f"[OVERTAKE STARTED] Direction={direction}")
-
-        return True
-    """
     def _update_lane_change(self):
         controller = self.lane_change_controller
 
@@ -1427,6 +1358,9 @@ class AIDriver:
         if light_state == 'YELLOW' and light_command is not None:
             return light_command
 
+        if danger_distance <= emergency_distance: return (0.0, 1.0, 'EMERGENCY BRAKE', f'Emergency obstacle: {self._get_detection_class(closest_danger)} at {danger_distance:.1f}m')
+        if vehicle_distance <= emergency_distance: return (0.0, 1.0, 'EMERGENCY BRAKE', f'Emergency vehicle at {vehicle_distance:.1f}m')
+
         if lane_change_active:
             target_traffic = self._get_target_lane_traffic()
 
@@ -1451,18 +1385,22 @@ class AIDriver:
         if vehicle_distance <= emergency_distance:
             return 0.0, 1.0, 'EMERGENCY BRAKE', f'Vehicle too close in ego lane at {vehicle_distance:.1f}m'
 
-        if closest_danger is not None and danger_distance <= emergency_distance * self.danger_multiplier:
-            return 0.0, 0.4, 'CAUTION — REDUCE SPEED', f'Danger approaching at {danger_distance:.1f}m'
+        # if closest_danger is not None and danger_distance <= emergency_distance * self.danger_multiplier:
+           # return 0.0, 0.4, 'CAUTION — REDUCE SPEED', f'Danger approaching at {danger_distance:.1f}m'
+
+        # Chỉ xử lý DANGER không phải phương tiện.
+        # Xe cùng làn được điều khiển bởi FOLLOWING.
+        if (closest_danger is not None and not self._is_vehicle_detection(closest_danger) and danger_distance <= emergency_distance * self.danger_multiplier):
+            return 0.0, 0.4, 'CAUTION — REDUCE SPEED', ( f'Danger approaching at {danger_distance:.1f}m' )
 
         if closest_warning is not None and warning_distance <= caution_distance:
             if warning_distance < 10.0:
                 return 0.0, 0.5, 'BRAKE — WARNING', f'Warning: {self._get_detection_class(closest_warning)} at {warning_distance:.1f}m'
             return 0.08, 0.0, 'CAUTION', f'Warning: {self._get_detection_class(closest_warning)} at {warning_distance:.1f}m'
 
-        # if closest_vehicle is not None and self._start_overtaking(overtaking_decision, adjacent_traffic):
-        #     return 0.30, 0.0, 'OVERTAKING — START', f'Overtaking {self._get_detection_class(closest_vehicle)} on {self.overtaking_direction}'
-        if (closest_vehicle is not None and vehicle_distance <= self._get_following_distance() * 2.5 and self.speed < self.target_speed and self._start_overtaking(overtaking_decision, adjacent_traffic)):
-            return (0.30, 0.0, 'OVERTAKING — START', f'Overtaking {self._get_detection_class(closest_vehicle)} on {self.overtaking_direction}')
+        if closest_vehicle is not None and self._start_overtaking(overtaking_decision, adjacent_traffic):
+            return 0.30, 0.0, 'OVERTAKING — START', f'Overtaking {self._get_detection_class(closest_vehicle)} on {self.overtaking_direction}'
+
         if closest_vehicle is not None:
             desired_distance = self._get_following_distance()
 
@@ -1506,23 +1444,22 @@ class AIDriver:
         return self._speed_throttle(self.target_speed), 0.0, 'CRUISE', f'Cruising at {self.speed:.0f} km/h — road clear'
 
     def _get_obstacle_hazard(self, dangers, vehicles):
-        if self.lane_change_controller.active:
-            return None
-
+        """Phản ứng với vật cản trong làn, độc lập với đèn/biển báo."""
         emergency_distance = self._get_emergency_braking_distance()
         closest_danger = self._get_closest(dangers)
         danger_distance = self._safe_distance(closest_danger)
 
         if danger_distance <= emergency_distance:
-            return (0.0, 1.0, 'EMERGENCY BRAKE', f'Emergency obstacle: {self._get_detection_class(closest_danger)} at {danger_distance:.1f}m')
+            return 0.0, 1.0, 'EMERGENCY BRAKE', f'Emergency obstacle: {self._get_detection_class(closest_danger)} at {danger_distance:.1f}m'
 
-        vehicle_distance = self._safe_distance(self._get_closest(vehicles))
+        # Khi đang chuyển làn, xe "cùng làn" chính là xe đang bị vượt -> chỉ xét DANGER ở trên
+        if not self.lane_change_controller.active:
+            vehicle_distance = self._safe_distance(self._get_closest(vehicles))
+            if vehicle_distance <= emergency_distance:
+                return 0.0, 1.0, 'EMERGENCY BRAKE', f'Vehicle too close in ego lane at {vehicle_distance:.1f}m'
 
-        if vehicle_distance <= emergency_distance:
-            return (0.0, 1.0, 'EMERGENCY BRAKE', f'Vehicle too close in ego lane at {vehicle_distance:.1f}m')
-
-        if danger_distance <= emergency_distance * self.danger_multiplier:
-            return (0.0, 0.4, 'CAUTION — REDUCE SPEED', f'Danger approaching at {danger_distance:.1f}m')
+        if not self.lane_change_controller.active and closest_danger is not None and not self._is_vehicle_detection(closest_danger) and danger_distance <= emergency_distance * self.danger_multiplier:
+            return 0.0, 0.4, 'CAUTION — REDUCE SPEED', f'Danger approaching at {danger_distance:.1f}m'
 
         return None
 
@@ -1600,7 +1537,7 @@ class AIDriver:
                     throttle = 0.0
                     action = 'SAFETY — FRONT TTC'
                     safety_reason = f'Low front TTC: {front_ttc:.2f}s'
-                """
+
                 # Vùng giao lộ: không có vạch kẻ, camera kém tin cậy -> bám xe theo khoảng cách
                 if self.in_junction_zone and not critical and safety_reason is None and front_distance is not None:
                     # Các mức phanh gần hơn đã có ở trên (FRONT GAP 0.35, EMERGENCY 1.0) -> ở đây chỉ nhả ga sớm
@@ -1609,7 +1546,7 @@ class AIDriver:
                     if front_distance <= coast_distance and closing > -self.junction_pull_away_speed:
                         action = 'JUNCTION — SLOW'
                         safety_reason = f'Vehicle on path in junction at {front_distance:.1f}m — coasting'
-                """
+
         if critical:
             return 0.0, self.safety_brake_max, 'SAFETY — EMERGENCY BRAKE', safety_reason or 'Critical collision risk', True
 
@@ -1865,7 +1802,7 @@ class AIDriver:
             )
             """
         return decision
-    
+    """
     def _start_overtaking(self, decision, adjacent_traffic):
         controller = self.lane_change_controller
 
@@ -1892,10 +1829,10 @@ class AIDriver:
             print(f"[OVERTAKE BLOCKED] Adjacent lane unsafe: {direction}")
             return False
 
-        # if self._junction_ahead(self.lane_change_junction_clearance):
-        #     print("[OVERTAKE BLOCKED] Junction ahead")
-        #   self.last_overtaking_reason = 'JUNCTION_AHEAD'
-        #    return False
+        if self._junction_ahead(self.lane_change_junction_clearance):
+            print("[OVERTAKE BLOCKED] Junction ahead")
+            self.last_overtaking_reason = 'JUNCTION_AHEAD'
+            return False
 
         try:
             started = controller.start(target_lane)
@@ -1914,4 +1851,4 @@ class AIDriver:
         print(f"[OVERTAKE STARTED] Direction={direction}")
 
         return True
-    
+    """

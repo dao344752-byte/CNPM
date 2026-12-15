@@ -10,12 +10,9 @@ No simulator actor data is used for object detection.
 """
 
 import math
-
 import cv2
 import numpy as np
 from ultralytics import YOLO
-
-
 class VehicleDetector:
     REAL_WIDTHS = {
         'car': 1.8,
@@ -42,9 +39,7 @@ class VehicleDetector:
     }
 
     VEHICLE_CLASSES = {'car', 'truck', 'bus', 'motorcycle', 'bicycle', 'person'}
-
     LANE_OVERLAP_THRESHOLD = 0.6
-
     LANE_MARGIN_RATIO = 0.04
 
     def __init__(self, model: YOLO):
@@ -56,7 +51,6 @@ class VehicleDetector:
         Classify vehicle using projected ego-lane boundaries.
         Uses bbox bottom center and overlap ratio.
         """
-
         if bounds is None:
             return None
 
@@ -72,11 +66,7 @@ class VehicleDetector:
         if len(v) < 2 or len(left) != len(v) or len(right) != len(v):
             return None
 
-        if not (
-            np.all(np.isfinite(v))
-            and np.all(np.isfinite(left))
-            and np.all(np.isfinite(right))
-        ):
+        if not (np.all(np.isfinite(v)) and np.all(np.isfinite(left)) and np.all(np.isfinite(right))):
             return None
 
         order = np.argsort(v)
@@ -106,33 +96,19 @@ class VehicleDetector:
 
         if effective_right <= effective_left:
             return False
-
         bottom_center = (x1 + x2) / 2.0
-
-        overlap_width = max(
-            0.0,
-            min(x2, effective_right) - max(x1, effective_left)
-        )
-
+        overlap_width = max( 0.0, min(x2, effective_right) - max(x1, effective_left))
         overlap_ratio = overlap_width / bbox_width
-
-        center_inside = (
-            effective_left <= bottom_center <= effective_right
-        )
+        center_inside = (effective_left <= bottom_center <= effective_right)
 
         # Accept a vehicle when its ground-contact center is
         # inside the ego lane and sufficient bbox overlap exists.
-        return (
-            center_inside
-            and overlap_ratio >= VehicleDetector.LANE_OVERLAP_THRESHOLD
-        )
-
+        return (center_inside and overlap_ratio >= VehicleDetector.LANE_OVERLAP_THRESHOLD)
 
     @staticmethod
     def _estimate_distance(name, bbox_width, focal):
         real_width = VehicleDetector.REAL_WIDTHS.get(name, 1.8)
         distance = (real_width * focal) / max(bbox_width, 1)
-
         return round(distance, 1)
 
     @staticmethod
@@ -239,7 +215,6 @@ class VehicleDetector:
 
         detections.sort(key=lambda d: d['distance'])
         return detections
-
 
     def draw(self, frame: np.ndarray, dets: list[dict]) -> np.ndarray:
         vis = frame.copy()
