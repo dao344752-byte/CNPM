@@ -73,7 +73,7 @@ def waypoint(
     )
 
 
-def make_controller(**kwargs):
+def make_controller(speed=5.0, **kwargs):
     loc = location()
     vec = forward()
 
@@ -82,15 +82,52 @@ def make_controller(**kwargs):
         get_forward_vector=lambda: vec
     )
 
+    # Updated: run_step() now requires get_velocity()
     vehicle = SimpleNamespace(
         get_location=lambda: loc,
-        get_transform=lambda: transform
+        get_transform=lambda: transform,
+        get_velocity=lambda: location(
+            x=speed,
+            y=0.0,
+            z=0.0
+        )
     )
 
     return LaneChangeController(
         vehicle=vehicle,
         carla_map=None,
         **kwargs
+    )
+
+
+def mock_run_step_dependencies(controller, monkeypatch):
+    """
+    Mock path tracking and completion checks
+    to isolate the run_step() state logic.
+    """
+
+    monkeypatch.setattr(
+        controller,
+        "_find_nearest_reference_index",
+        lambda: 0
+    )
+
+    monkeypatch.setattr(
+        controller,
+        "_calculate_steering",
+        lambda: 0.2
+    )
+
+    monkeypatch.setattr(
+        controller,
+        "_is_completed",
+        lambda: False
+    )
+
+    monkeypatch.setattr(
+        controller,
+        "_is_on_target_lane",
+        lambda: False
     )
 
 
@@ -135,10 +172,12 @@ def test_distance_2d():
 
 # TEST 4
 def test_direction_dot():
-    assert LaneChangeController._direction_dot(
+    result = LaneChangeController._direction_dot(
         forward(1, 0),
         forward(-1, 0)
-    ) == pytest.approx(-1.0)
+    )
+
+    assert result == pytest.approx(-1.0)
 
 
 # ==========================================
@@ -162,12 +201,11 @@ def test_start_rejects_when_active():
 
 
 # TEST 7
-def test_start_rejects_opposite_direction(
-    monkeypatch
-):
+def test_start_rejects_opposite_direction(monkeypatch):
     controller = make_controller()
 
     current = waypoint(direction=(1, 0))
+
     target = waypoint(
         lane_id=2,
         direction=(-1, 0)
@@ -184,12 +222,11 @@ def test_start_rejects_opposite_direction(
 
 
 # TEST 8
-def test_start_rejects_different_road(
-    monkeypatch
-):
+def test_start_rejects_different_road(monkeypatch):
     controller = make_controller()
 
     current = waypoint(road_id=1)
+
     target = waypoint(
         lane_id=2,
         road_id=2
@@ -213,11 +250,15 @@ def test_select_preferred_lane():
     controller = make_controller()
 
     start_wp = waypoint(lane_id=1)
+
     candidate_a = waypoint(
-        x=2, lane_id=2
+        x=2,
+        lane_id=2
     )
+
     candidate_b = waypoint(
-        x=2, lane_id=3
+        x=2,
+        lane_id=3
     )
 
     start_wp.next = lambda distance: [
@@ -264,6 +305,7 @@ def test_resample_path_midpoint():
     )
 
     assert len(result) == 3
+
     assert result[0].x == pytest.approx(0.0)
     assert result[1].x == pytest.approx(5.0)
     assert result[2].x == pytest.approx(10.0)
@@ -316,6 +358,7 @@ def test_cancel_resets_state():
     controller.state = "LANE_CHANGE"
     controller.step_count = 10
     controller.target_lane_id = 2
+
     controller.reference_path = [
         location(0, 0),
         location(1, 1)
@@ -338,39 +381,54 @@ def test_run_step_when_inactive():
 
 
 # TEST 16
+# Updated for the new velocity-based timeout logic
 def test_run_step_timeout(monkeypatch):
-    controller = make_controller(max_steps=1)
+    controller = make_controller(
+        speed=5.0,
+        max_steps=1
+    )
 
     controller.active = True
     controller.state = "LANE_CHANGE"
 
-    monkeypatch.setattr(
+    mock_run_step_dependencies(
         controller,
-        "_find_nearest_reference_index",
-        lambda: 0
-    )
-
-    monkeypatch.setattr(
-        controller,
-        "_calculate_steering",
-        lambda: 0.2
-    )
-
-    monkeypatch.setattr(
-        controller,
-        "_is_completed",
-        lambda: False
-    )
-
-    monkeypatch.setattr(
-        controller,
-        "_is_on_target_lane",
-        lambda: False
+        monkeypatch
     )
 
     result = controller.run_step()
 
+    assert controller.step_count == 1
     assert result["failed"] is True
     assert result["completed"] is False
     assert result["state"] == "FAILED"
     assert controller.active is False
+
+
+# ==========================================
+# GROUP F: NEW TIMEOUT BEHAVIOR
+# ==========================================
+
+# TEST 17
+# A stopped vehicle must not consume lane-change steps
+def test_no_timeout_when_vehicle_stopped(monkeypatch):
+    controller = make_controller(
+        speed=0.0,
+        max_steps=1
+    )
+
+    controller.active = True
+    controller.state = "LANE_CHANGE"
+
+    mock_run_step_dependencies(
+        controller,
+        monkeypatch
+    )
+
+    result = controller.run_step()
+
+    assert controller.step_count == 0
+    assert result["failed"] is False
+    assert result["completed"] is False
+    assert result["state"] == "LANE_CHANGE"
+    assert controller.active is True
