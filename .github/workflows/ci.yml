@@ -60,11 +60,15 @@ jobs:
     name: Package CARLA Application
     runs-on: ubuntu-latest
 
-    # Run only after CI passes
+    # CD only runs after CI passes
     needs: syntax-check
 
-    # Package only when code is pushed to main
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    # CD runs on push/merge to main
+    # or manual workflow_dispatch on main
+    # CD is skipped for Pull Requests
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
 
     steps:
       - name: Checkout repository
